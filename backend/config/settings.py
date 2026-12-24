@@ -213,9 +213,10 @@ OLLAMA_API_KEY = env("OLLAMA_API_KEY", default="ollama")
 OLLAMA_MODEL = env("OLLAMA_MODEL", default="qwen3.5:9b")
 
 # Context window forwarded to Ollama via the `options` extra. Ollama
-# defaults to 4096 regardless of what the model card claims; bump this
-# when the synthesis prompt + retrieved chunks risk truncation.
-OLLAMA_NUM_CTX = env.int("OLLAMA_NUM_CTX", default=4096)
+# defaults to 4096 regardless of what the model card claims, and silently
+# drops the start of a longer prompt. At AGENT_TOP_K=26 the verify prompt
+# runs to 5-7k tokens, so the window has to be well above that.
+OLLAMA_NUM_CTX = env.int("OLLAMA_NUM_CTX", default=32768)
 
 # Hard cap on generated tokens per LLM call. Without it a model can
 # ramble or repeat up to num_ctx on a hard prompt (a multi-hop

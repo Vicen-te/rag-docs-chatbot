@@ -17,7 +17,10 @@ STEP_LABELS: dict[str, tuple[str, str]] = {
 def format_sse_event(event: str, data: dict | str) -> str:
     if not isinstance(data, str):
         data = json.dumps(data)
-    return f"event: {event}\ndata: {data}\n\n"
+    # One data: line per line of payload. A raw newline would end the field,
+    # and a blank line the whole event, dropping the rest of the text.
+    body = "\n".join(f"data: {line}" for line in data.split("\n"))
+    return f"event: {event}\n{body}\n\n"
 
 
 def sse_token(token: str) -> str:
@@ -49,7 +52,10 @@ def sse_step(node: str, diff: dict, state: dict) -> str:
         iterations = state.get("verify_iterations") or 0
         reason = (state.get("verify_reason") or "").strip()
         if "final" in diff:
-            detail = f"accepted after {iterations}" if iterations else "accepted"
+            if state.get("verify_valid", True):
+                detail = f"accepted after {iterations}" if iterations else "accepted"
+            else:
+                detail = f"not verified after {iterations}"
         elif reason:
             short = reason if len(reason) <= 80 else reason[:77] + "..."
             detail = f"retry {iterations}: {short}"

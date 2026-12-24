@@ -63,6 +63,3 @@ eval/results/*
 
 # Source PDFs (download list lives in papers/README.md)
 papers/*.pdf
-
-# Django migrations (regenerated locally)
-backend/rag/migrations/0*.py

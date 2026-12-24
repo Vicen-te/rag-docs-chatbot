@@ -92,7 +92,12 @@ class Command(BaseCommand):
             out.append(f"- only in B: {', '.join(only_b)}")
         out.append("")
 
-        out.append("## Overall")
+        # Negatives have no expected document, so eval_run stores a recall of
+        # 1.0 for them; averaging them in would inflate the retrieval rows.
+        # Same population as eval_run's own summary.
+        answerable = [i for i in shared if recs_a[i]["category"] != "negative"]
+
+        out.append("## Overall (non-negative)")
         out.append("")
         out.append("| metric | A | B | delta |")
         out.append("|---|---|---|---|")
@@ -103,11 +108,11 @@ class Command(BaseCommand):
             "citation_present",
         ):
             a_vals = [
-                float(recs_a[i][metric]) for i in shared
+                float(recs_a[i][metric]) for i in answerable
                 if recs_a[i].get(metric) is not None
             ]
             b_vals = [
-                float(recs_b[i][metric]) for i in shared
+                float(recs_b[i][metric]) for i in answerable
                 if recs_b[i].get(metric) is not None
             ]
             if not a_vals and not b_vals:

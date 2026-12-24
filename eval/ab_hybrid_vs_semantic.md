@@ -2,12 +2,12 @@
 
 - questions compared: 25
 
-## Overall
+## Overall (non-negative)
 
 | metric | A | B | delta |
 |---|---|---|---|
 | retrieval_hit | 100.00% | 100.00% | +0.0pp |
-| retrieval_recall | 98.67% | 96.67% | -2.0pp |
+| retrieval_recall | 98.48% | 96.21% | -2.3pp |
 | keyword_hit | 90.91% | 95.45% | +4.5pp |
 | citation_present | 100.00% | 100.00% | +0.0pp |
 

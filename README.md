@@ -128,7 +128,7 @@ rag-docs-chatbot/
   + backend + frontend) -- one command, UI on port 80. See the
   *Docker stack* section below.
 - **Fully local (no Docker)** -- Python, PostgreSQL 18 (with
-  `pgvector`) and Ollama all running natively; the dev
+  `pgvector`), Redis and Ollama all running natively; the dev
   flow documented next. The React UI runs separately via Vite (see
   *Frontend*).
 
@@ -193,19 +193,28 @@ extension binaries must already be present on the server.
 
 ```powershell
 python manage.py init_extensions
-python manage.py makemigrations rag
 python manage.py migrate
 python manage.py createsuperuser
 ```
 
-#### 5. Run Ollama and pull a model
+#### 5. Run Redis
+
+The API throttle counters live in Redis (`REDIS_URL`, default
+`redis://localhost:6379/0`); without it every API call, login included,
+answers 500. Any local Redis works, for example:
+
+```powershell
+docker run -d --name rag-redis -p 6379:6379 redis:7-alpine
+```
+
+#### 6. Run Ollama and pull a model
 
 ```powershell
 ollama serve
 ollama pull qwen3.5:9b
 ```
 
-#### 6. Run the dev server
+#### 7. Run the dev server
 
 ```powershell
 python manage.py runserver
@@ -254,11 +263,12 @@ the first draft and the answer is revised before it is shown
 
 The repo ships a `docker-compose.yml` with `db` (pgvector), `redis`,
 `ollama`, `backend` (gunicorn behind a shared entrypoint that runs
-`init_extensions`, `makemigrations`, `migrate` and `collectstatic`)
-and `frontend` (the React SPA built and served by nginx). One command
-brings up the whole stack:
+`init_extensions`, `migrate` and `collectstatic`)
+and `frontend` (the React SPA built and served by nginx). Compose reads
+`.env`, so create it first; then one command brings up the whole stack:
 
 ```powershell
+Copy-Item .env.example .env
 docker compose up -d --build
 ```
 
@@ -270,6 +280,12 @@ model). Create an admin user when you want one:
 
 ```powershell
 docker compose exec backend python manage.py createsuperuser
+```
+
+and ingest the corpus (`papers/` is mounted at `/app/papers`):
+
+```powershell
+docker compose exec backend python manage.py ingest_papers papers
 ```
 
 The UI is at `http://localhost` (port 80) -- the only port this stack
@@ -410,8 +426,11 @@ judge does.
 
 Run: `qwen3.5:9b` generation, `bge-small-en-v1.5` embeddings,
 reranker off, 25 questions (22 non-negative + 3 negatives).
-Retrieval/answer metrics are deterministic; Ragas is judged by
-`claude-haiku-4-5`. Every table names the run directory under
+Retrieval metrics are deterministic for a given ingestion; Ragas is
+judged by `claude-haiku-4-5`. The set is small: each question is worth
+4.5pp of a hit rate, and hybrid and semantic-only recall differ in a
+single question (mh-06), so a gap of that size is not evidence that
+one configuration is better in general. Every table names the run directory under
 `eval/results/` it is copied from.
 
 **Before: the lexical channel was inert.** The pre-fix baseline
@@ -419,7 +438,7 @@ Retrieval/answer metrics are deterministic; Ragas is judged by
 as byte-identical (every A/B delta exactly +0.0pp). The lexical
 channel filtered with pg_trgm `content % query` and ranked by
 `similarity()`, which is symmetric and normalised over the union of
-both strings' trigrams: a 10-20 word question against a ~512-token
+both strings' trigrams: a 10-20 word question against a ~512-character
 child chunk sits structurally below the 0.3 threshold on every
 question, so `_lexical_search` returned ~0 rows and RRF fused dense
 hits with nothing. "Hybrid" was dense retrieval at 100% hit@12 /
@@ -464,12 +483,16 @@ and action" where the token is `acting`, and `mh-02`, which now
 retrieves `lora.pdf` but phrases the answer without the word
 `adapter`.
 
-`hybrid` vs `no retrieval` is the load-bearing comparison: stripping
-the context drops answer keyword hit from 90.91% to 36.36%
-(-54.5pp) and citations from 100% to 54.55%. The 9B model knows
-these famous papers, yet retrieval still contributes ~55pp of answer
-accuracy -- evidence the pipeline works, not that the model
-memorised the corpus.
+`hybrid` vs `no retrieval` shows that answers are gated on retrieval,
+not how much the model already knows. The prompt tells it to answer
+only from the context, so with no context it declines 21 of the 22
+questions (`sh-06` is the one it answers). The two scores left in that
+column are artefacts of string checks: the 8 keyword hits (36.36%)
+are all refusals that repeat a word of the question, and the 12
+"citations" (54.55%) are placeholders such as `[doc:<name>]`, since
+the check only looks for the bracket. Measuring what the model knows
+without the papers would need a prompt that allows it to answer from
+memory.
 
 **Fusion weights.** The old 0.7/0.3 semantic/lexical split was tuned
 while the lexical channel was empty. With weighted RRF a lexical-only
@@ -500,7 +523,8 @@ per channel and every multi-hop paper is in. 32 is slightly worse
 than 26: a 64-wide pool admits more chunks present in both channels,
 and under RRF those outscore a single-channel hit such as mh-06's
 `attention.pdf` (lexical rank 5, absent from the dense pool). So
-`AGENT_TOP_K` defaults to 26. The cost is the prompt: chat at
+`AGENT_TOP_K` defaults to 26, chosen on the same 22 questions that
+give the recall figure, with no held-out set. The cost is the prompt: chat at
 `top_k=26` vs `top_k=12` (hybrid, same model; `20261008T182441Z` vs
 `20261008T184313Z`):
 
@@ -512,7 +536,9 @@ and under RRF those outscore a single-channel hit such as mh-06's
 | negatives abstained correctly | 2/3 | 3/3 |
 | chat p50 / p95 (ms) | 14592 / 22943 | 10343 / 22901 |
 
-Retrieval recall is deterministic and the gap is 8.3pp; the
+Retrieval recall is deterministic for one ingestion (`ts_rank_cd`
+ties are broken by chunk id, a random UUID, so ingesting again can
+move a borderline paper) and the gap is 8.3pp; the
 keyword-hit and abstention columns are single LLM runs at
 temperature 0.2 -- the two tracked `top_k=12` hybrid runs scored
 95.45% (`20260518T193827Z`) and 100% (`20261008T184313Z`), and the
@@ -586,9 +612,9 @@ defect, both measured:
    deterministic recall and keyword hit are fine. Excluding the
    four, the precision mean rises from 0.330 to 0.403.
 
-The trustworthy retrieval evidence is the deterministic `hit@k` /
-`recall` figures plus the no-retrieval ablation, not this per-chunk
-precision number.
+The retrieval evidence to read is the `hit@k` / `recall` figures,
+which count a paper as found when any of its chunks is in the top-k,
+not this per-chunk precision number.
 
 **Reranking** still makes `multi_hop` recall worse, checked with two
 cross-encoders over the `3 * top_k = 78` candidate pool at
@@ -780,9 +806,10 @@ and saved under `docs/`.
 ### Common commands
 
 ```powershell
+python manage.py test                              # unit tests: no DB, no LLM
 python manage.py check
 python manage.py init_extensions
-python manage.py makemigrations
+python manage.py makemigrations rag                # only after changing models.py
 python manage.py migrate
 python manage.py ingest_papers ../papers/
 python manage.py eval_run                          # score retrieval + chat

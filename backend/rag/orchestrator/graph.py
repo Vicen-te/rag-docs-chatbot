@@ -47,6 +47,7 @@ class AgentState(TypedDict, total=False):
     final: str
     verify_iterations: int
     verify_reason: str
+    verify_valid: bool
     retrieval_mode: str
 
 
@@ -161,6 +162,25 @@ def _synthesise(state: AgentState, config) -> AgentState:
     return state
 
 
+def parse_verdict(content: str) -> tuple[bool, str] | None:
+    """Read the verifier's `{"valid": ..., "reason": ...}` reply.
+
+    Models often wrap the object in a Markdown fence or a sentence, so the
+    outermost braces are parsed rather than the raw text. Returns None when
+    there is no JSON object in the reply."""
+    start, end = content.find("{"), content.rfind("}")
+    if start == -1 or end < start:
+        return None
+    try:
+        parsed = json.loads(content[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    valid = parsed.get("valid", False)  # no verdict in the object: not approved
+    if isinstance(valid, str):
+        valid = valid.strip().lower() == "true"
+    return bool(valid), str(parsed.get("reason") or "")
+
+
 @traceable(run_type="chain", name="verify")
 def _verify(state: AgentState, config) -> AgentState:
     messages = [
@@ -176,14 +196,10 @@ def _verify(state: AgentState, config) -> AgentState:
     ]
     resp = chat_completion(messages=messages, temperature=0.0)
     content = resp["choices"][0]["message"]["content"]
-    try:
-        parsed = json.loads(content)
-        valid = bool(parsed.get("valid", False))
-        state["verify_reason"] = parsed.get("reason", "")
-    except json.JSONDecodeError:
-        # Be lenient when the verifier did not emit valid JSON.
-        valid = True
-        state["verify_reason"] = "verifier output non-JSON"
+    # Be lenient when the verifier did not emit a readable verdict.
+    valid, reason = parse_verdict(content) or (True, "verifier output non-JSON")
+    state["verify_valid"] = valid
+    state["verify_reason"] = reason
     state["verify_iterations"] = state.get("verify_iterations", 0) + 1
     if valid or state["verify_iterations"] >= settings.AGENT_MAX_VERIFY_RETRIES:
         state["final"] = sanitize(state["candidate"])

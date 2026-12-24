@@ -315,7 +315,7 @@ class Command(BaseCommand):
         lines.append(f"- top_k: {top_k}")
         lines.append(f"- chat: {'on' if run_chat else 'off'}")
         lines.append(f"- retrieval: {retrieval_mode}")
-        lines.append(f"- model: {settings.OLLAMA_MODEL}")
+        lines.append(f"- model: {settings.OLLAMA_MODEL} (num_ctx {settings.OLLAMA_NUM_CTX})")
         if settings.AGENT_USE_RERANKER:
             lines.append(f"- reranker: on ({settings.KB_RERANKER_MODEL})")
         else:

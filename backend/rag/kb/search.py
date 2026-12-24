@@ -84,8 +84,10 @@ def lexical_query(question: str) -> str:
     against ~512-character child chunks then demands every stem in
     one chunk -- the same "returns nothing" failure pg_trgm's
     similarity threshold had. OR-ing the terms makes any overlap a
-    candidate and leaves the ordering to ts_rank_cd, which rewards
-    the number of matched terms and their proximity. Stop words
+    candidate and leaves the ordering to ts_rank_cd. With only ORs in
+    the query, that rank is 0.1 per matching word occurrence: it does not
+    favour distinct terms, rare terms or proximity, and it ties often.
+    Stop words
     ("what", "the") are dropped by the english config on the Postgres
     side, so they cost nothing here.
     """
@@ -101,8 +103,7 @@ def _lexical_search(query: str, top_k: int) -> list[SearchHit]:
     # Full-text search over the stored `search_vector` column
     # (to_tsvector('english', content), GIN-indexed, see KBChunk).
     # `@@` keeps every child chunk sharing at least one stem with the
-    # question; ts_rank_cd orders them by how many query terms they
-    # cover and how close together.
+    # question; ts_rank_cd orders them by how many times those stems occur.
     with transaction.atomic():
         with connection.cursor() as cursor:
             cursor.execute(

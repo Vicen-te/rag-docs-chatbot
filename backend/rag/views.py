@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from django.db import transaction
 from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import generics
@@ -8,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from rag.kb.search import hybrid_search
+from rag.memory.service import store_semantic
 from rag.models import Conversation, Message, MessageFeedback, SemanticMemory
 from rag.orchestrator.graph import stream_pipeline
 from rag.orchestrator.streaming import (
@@ -34,7 +36,7 @@ class ChatView(APIView):
         ser = ChatRequestSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         user = request.user
-        data = request.data
+        data = ser.validated_data
         regenerate_id = data.get("regenerate_assistant_message_id")
 
         if regenerate_id:
@@ -62,13 +64,15 @@ class ChatView(APIView):
                 )
             user_text = user_msg.content
             # Regenerating a non-last assistant turn rewrites history
-            # from that point: drop the old assistant and every message
-            # that came after it, then stream a fresh answer in its place.
-            Message.objects.filter(
+            # from that point: the old assistant and every message that came
+            # after it are replaced, but only once the new answer exists, so
+            # a failed run does not lose the conversation.
+            replaced = Message.objects.filter(
                 conversation=conversation,
                 created_at__gte=old_assistant.created_at,
-            ).delete()
+            )
         else:
+            replaced = None
             conv_id = data.get("conversation_id")
             if conv_id:
                 conversation = get_object_or_404(
@@ -102,11 +106,14 @@ class ChatView(APIView):
                         final = ev["state"].get("final", "")
                 for token in final.split(" "):
                     yield sse_token(token + " ")
-                assistant_msg = Message.objects.create(
-                    conversation=conversation,
-                    role=Message.Role.ASSISTANT,
-                    content=final,
-                )
+                with transaction.atomic():
+                    if replaced is not None:
+                        replaced.delete()
+                    assistant_msg = Message.objects.create(
+                        conversation=conversation,
+                        role=Message.Role.ASSISTANT,
+                        content=final,
+                    )
                 yield sse_done({
                     "conversation_id": str(conversation.id),
                     "assistant_message_id": str(assistant_msg.id),
@@ -145,7 +152,9 @@ class ConversationListView(generics.ListAPIView):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return Conversation.objects.filter(user=self.request.user)
+        return Conversation.objects.filter(
+            user=self.request.user
+        ).prefetch_related("messages__feedback")
 
 
 class ConversationDetailView(generics.RetrieveDestroyAPIView):
@@ -164,7 +173,11 @@ class SemanticMemoryListView(generics.ListCreateAPIView):
         return SemanticMemory.objects.filter(user=self.request.user)
 
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        # Upsert through the memory service: posting an existing key updates
+        # it instead of hitting the unique constraint, and is audited.
+        serializer.instance = store_semantic(
+            self.request.user, **serializer.validated_data
+        )
 
 
 class SemanticMemoryDetailView(generics.RetrieveUpdateDestroyAPIView):
