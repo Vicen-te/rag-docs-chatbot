@@ -452,8 +452,9 @@ by `ts_rank_cd`, then fused with the dense ranking by RRF at equal
 weights. OR rather than websearch's default AND, because demanding
 every stem of a 15-word question inside one chunk re-creates the
 "returns nothing" failure. The channel now returns a full candidate
-list on every question and the fused top-k differs from the dense
-top-k on 22 of 25 questions.
+list on every question and, at `top_k=26`, the fused top-k differs from
+the dense top-k on all 25 questions (`20261008T182441Z` against
+`20261008T183008Z`).
 
 **Retrieval mode ablation** (default `top_k=26`, thinking disabled;
 full A/B in `eval/ab_hybrid_vs_*.md`; runs `20261008T182441Z`,
